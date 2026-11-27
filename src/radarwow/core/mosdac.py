@@ -14,14 +14,15 @@ RCTLS_L2C_VOL      C band TERLS, gridded Z and velocity        2023-
 
 Searching is open (`mosdac_search`). Downloading needs a MOSDAC account (register at https://www.mosdac.gov.in);
 `mosdac_download` follows the steps of MOSDAC's own tool ``mdapi.py`` (token, download by record id, logout) and
-reads the credentials from the environment variables ``MOSDAC_USERNAME`` and ``MOSDAC_PASSWORD``, which the user sets
-in their own shell. MOSDAC's data access policy: registered general users get limited datasets with 3 days latency,
+reads the credentials from the environment variables ``MOSDAC_USERNAME`` and ``MOSDAC_PASSWORD``, or, in an interactive
+terminal, asks for them (the password is not echoed). MOSDAC's data access policy: registered general users get limited datasets with 3 days latency,
 privileged users all data. Command line: ``python -m radarwow.core.mosdac search|download DATASET START END [DIR]``.
 """
 
 from __future__ import annotations
 
 import os
+import sys
 
 import pandas as pd
 
@@ -63,6 +64,11 @@ def mosdac_download(dataset_id: str, start, end, out_dir: str, every_min: int | 
     import requests
 
     user, pwd = os.environ.get("MOSDAC_USERNAME"), os.environ.get("MOSDAC_PASSWORD")
+    if (not user or not pwd) and sys.stdin.isatty():  # typed by the user in their own terminal; password not echoed
+        import getpass
+
+        user = user or input("MOSDAC username: ").strip()
+        pwd = pwd or getpass.getpass("MOSDAC password (not shown): ")
     if not user or not pwd:
         raise RuntimeError("set MOSDAC_USERNAME and MOSDAC_PASSWORD in your shell (MOSDAC account) before downloading")
     start, end = pd.Timestamp(start), pd.Timestamp(end)
