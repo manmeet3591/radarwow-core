@@ -214,3 +214,38 @@ def ideam_aws_files(site: str, start, end, cache_dir: str | None = None, cycle_m
                         s3.download_file("s3-radaresideam", o["Key"], local)
                     cycles.setdefault(c, []).append(local)
     return sorted((c, sorted(p)) for c, p in cycles.items())
+
+
+MOSDAC_SITES = {"TERLS": "RCTLS_L2B_STD", "Cherrapunji": "RSCHR_L2B_STD", "SHAR": "RSSHR_L2B_STD"}
+
+
+def mosdac_files(site: str, start, end, cache_dir: str | None = None) -> list:
+    """ISRO radar volumes of ``site`` ("TERLS", "Cherrapunji" or "SHAR") from MOSDAC, downloaded into ``cache_dir``
+    if not there yet (needs a MOSDAC login, see `radarwow.core.mosdac`). Returns sorted (scan time, path) pairs; the
+    scan time is read from the file name (e.g. RCTLS_21OCT2026_190012_L2B_STD.nc)."""
+    import glob
+    import os
+
+    import pandas as pd
+
+    from .mosdac import mosdac_download
+
+    dataset = MOSDAC_SITES.get(site, site)
+    start, end = pd.Timestamp(start), pd.Timestamp(end)
+    cache_dir = os.path.join(cache_dir or os.path.expanduser("~/.cache/radarwow/mosdac"), dataset)
+
+    def local():
+        out = []
+        for p in glob.glob(os.path.join(cache_dir, f"{dataset.split('_')[0]}_*_L2*.nc")):
+            parts = os.path.basename(p).split("_")
+            t = pd.to_datetime(parts[1] + parts[2], format="%d%b%Y%H%M%S")
+            if start <= t < end:
+                out.append((t, p))
+        return sorted(out)
+
+    have = local()
+    hours = {t.floor("h") for t, _ in have}
+    if any(h not in hours for h in pd.date_range(start.floor("h"), end - pd.Timedelta(seconds=1), freq="h")):
+        mosdac_download(dataset, start, end, cache_dir)
+        have = local()
+    return have
