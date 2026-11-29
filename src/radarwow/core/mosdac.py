@@ -132,18 +132,26 @@ def mosdac_download(dataset_id: str, start, end, out_dir: str, every_min: int | 
     if every_min:
         files = files.assign(slot=files.time.dt.floor(f"{every_min}min")).drop_duplicates("slot")
     os.makedirs(out_dir, exist_ok=True)
-    tok = requests.post(TOKEN_URL, json={"username": user, "password": pwd}, timeout=60)
-    if tok.status_code != 200:
-        raise RuntimeError(f"MOSDAC login failed ({tok.status_code}): {tok.text[:200]}")
-    access = tok.json().get("access_token")
+    def login():
+        tok = requests.post(TOKEN_URL, json={"username": user, "password": pwd}, timeout=60)
+        if tok.status_code != 200:
+            raise RuntimeError(f"MOSDAC login failed ({tok.status_code}): {tok.text[:200]}")
+        return tok.json().get("access_token")
+
+    access = login()
     if prompted:
         _remember(user, pwd)
     paths = []
     try:
         for _, f in files.iterrows():
             local = os.path.join(out_dir, f.identifier)
-            if not os.path.exists(local):
+            for attempt in range(2):  # the token expires after some minutes: log in again once and retry the file
+                if os.path.exists(local):
+                    break
                 with requests.get(DOWNLOAD_URL, headers={"Authorization": f"Bearer {access}"}, params={"id": f.id}, stream=True, timeout=300) as r:
+                    if r.status_code == 401 and attempt == 0:
+                        access = login()
+                        continue
                     if r.status_code != 200:
                         raise RuntimeError(f"download of {f.identifier} failed ({r.status_code}): {r.text[:200]}")
                     with open(local + ".part", "wb") as fh:
