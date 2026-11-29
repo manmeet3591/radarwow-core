@@ -249,3 +249,37 @@ def mosdac_files(site: str, start, end, cache_dir: str | None = None) -> list:
         mosdac_download(dataset, start, end, cache_dir)
         have = local()
     return have
+
+
+def opera_files(site: str, start, end, root: str | None = None, cycle_min: int = 5) -> list:
+    """Volumes of OPERA radar ``site`` (e.g. "nldhl", "bejab", "deess", "frabb") from files of the OPERA Open Radar
+    Data archive in ``root`` (default ~/.cache/radarwow/opera), named ``site@YYYYmmddTHHMM@elevations@moments.h5``.
+
+    Countries split volumes differently: the Netherlands one file per volume, Belgium one per moment, Germany and
+    France one per elevation (and moment), France each with its own minute. Files are grouped into ``cycle_min``
+    cycles; where a cycle has several scan tasks (Belgium: a reflectivity task from 0.3 deg and a Doppler task from
+    0.5 deg, with shared elevations) the task holding DBZH at the lowest elevation is kept. Returns sorted (cycle start,
+    [paths]) pairs for `open_volume`."""
+    import glob
+    import os
+
+    import pandas as pd
+
+    root = root or os.path.expanduser("~/.cache/radarwow/opera")
+    start, end = pd.Timestamp(start), pd.Timestamp(end)
+    cycles: dict = {}
+    for p in glob.glob(os.path.join(root, "**", f"{site}@*.h5"), recursive=True):
+        _, ts, elevs, moments = os.path.basename(p)[:-3].split("@")
+        c = pd.Timestamp(ts).floor(f"{cycle_min}min")
+        if start <= c < end:
+            cycles.setdefault(c, []).append((elevs, moments.split("_"), p))
+    out = []
+    for c, items in sorted(cycles.items()):
+        tasks: dict = {}
+        for elevs, moments, p in items:  # a task is a multi-elevation list; single-elevation files form one task
+            tasks.setdefault(elevs if "_" in elevs else "single", []).append((elevs, moments, p))
+        def score(fs):
+            dbzh = [float(e.split("_")[0]) for e, m, _ in fs if "DBZH" in m]
+            return (not dbzh, min(dbzh) if dbzh else 99)
+        out.append((c, sorted(p for _, _, p in min(tasks.values(), key=score))))
+    return out

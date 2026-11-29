@@ -148,6 +148,26 @@ def open_isro_dwr(path) -> xr.DataTree:
     return dt
 
 
+def odim_wavelength_m(path) -> float | None:
+    """Wavelength (m) from an ODIM HDF5 file's top-level or first dataset ``how`` group (wavelength in cm, or
+    frequency in Hz), which xradar does not carry over; None if absent."""
+    import h5py
+
+    try:
+        with h5py.File(str(path), "r") as f:
+            groups = [f.get("how")] + [f[k].get("how") for k in f if k.startswith("dataset")][:1]
+            for g in groups:
+                if g is None:
+                    continue
+                if "wavelength" in g.attrs and float(g.attrs["wavelength"]) > 0:
+                    return float(g.attrs["wavelength"]) / 100.0
+                if "frequency" in g.attrs and float(g.attrs["frequency"]) > 0:
+                    return 299792458.0 / float(g.attrs["frequency"])
+    except OSError:
+        pass
+    return None
+
+
 def iris_wavelength_m(path) -> float | None:
     """Wavelength (m) from an IRIS RAW ingest header (stored in 1/100 cm), or None."""
     try:
@@ -159,23 +179,34 @@ def iris_wavelength_m(path) -> float | None:
 
 
 def open_sweep_files(paths, fmt: str = "iris") -> xr.DataTree:
-    """One volume from several files holding one or more sweeps each (IRIS tasks written one sweep per file, as
-    IDEAM and IMD radars do). Sweeps are sorted by elevation and renumbered; the root comes from the first file."""
+    """One volume from several files holding one or more sweeps each: IRIS tasks written one sweep per file (IDEAM,
+    IMD) and ODIM files split by moment and/or elevation (OPERA: Belgium one file per moment, Germany and France one
+    per elevation and moment). Sweeps at the same elevation and with the same rays are merged into one (moments from
+    different files side by side); sweeps are sorted by elevation and renumbered; the root comes from the first file."""
     paths = [str(p) for p in paths]
     root, sweeps = None, []
     for p in paths:
         dt = OPENERS[fmt](p)
         root = root if root is not None else dt.to_dataset()
         for name, node in dt.children.items():
-            if name.startswith("sweep"):
-                ds = node.to_dataset()
-                sweeps.append((float(np.nanmedian(ds["elevation"].values)), p, ds))
+            if not name.startswith("sweep"):
+                continue
+            ds = node.to_dataset()
+            el = float(ds["sweep_fixed_angle"]) if "sweep_fixed_angle" in ds else float(np.nanmedian(ds["elevation"].values))
+            for s in sweeps:
+                same = abs(s[0] - el) < 0.05 and s[2].sizes == ds.sizes and np.allclose(s[2]["range"], ds["range"])
+                moments = {v for v in ds.data_vars if v.isupper()}  # moments are upper case, metadata lower case
+                if same and not moments & set(s[2].data_vars):
+                    new = sorted(moments)
+                    s[2].update(ds[new].assign_coords(azimuth=s[2]["azimuth"]))
+                    break
+            else:
+                sweeps.append([el, p, ds])
     sweeps.sort(key=lambda s: (s[0], s[1]))
     tree = xr.DataTree.from_dict({"/": root, **{f"sweep_{i}": ds for i, (_, _, ds) in enumerate(sweeps)}})
-    if fmt == "iris":
-        wl = iris_wavelength_m(paths[0])
-        if wl:
-            tree.attrs["wavelength_m"] = wl
+    wl = iris_wavelength_m(paths[0]) if fmt == "iris" else odim_wavelength_m(paths[0]) if fmt == "odim" else None
+    if wl:
+        tree.attrs["wavelength_m"] = wl
     return tree
 
 
@@ -186,7 +217,7 @@ def open_volume(path, fmt: str = "auto", band: Band | str | None = None, sweeps=
     """
     if not isinstance(path, (str, os.PathLike)):
         first = str(sorted(path)[0])
-        fmt = "iris_files" if detect_format(first) == "iris" else "imd_fsl"
+        fmt = {"iris": "iris_files", "odim": "odim_files"}.get(detect_format(first), "imd_fsl")
     else:
         path = str(path)
         if path.endswith(".gz"):
@@ -197,8 +228,8 @@ def open_volume(path, fmt: str = "auto", band: Band | str | None = None, sweeps=
         dt = open_imd_fsl(path)
     elif fmt == "isro_dwr":
         dt = open_isro_dwr(path)
-    elif fmt == "iris_files":
-        dt = open_sweep_files(path, "iris")
+    elif fmt in ("iris_files", "odim_files"):
+        dt = open_sweep_files(path, fmt.split("_")[0])
     else:
         kw = {"sweep": sweeps} if sweeps is not None else {}
         try:
@@ -207,8 +238,8 @@ def open_volume(path, fmt: str = "auto", band: Band | str | None = None, sweeps=
             if sweeps is not None:
                 raise
             dt = _open_sweepwise(OPENERS[fmt], path, err)
-        if fmt == "iris" and "wavelength_m" not in dt.attrs:
-            wl = iris_wavelength_m(path)
+        if fmt in ("iris", "odim") and "wavelength_m" not in dt.attrs:
+            wl = iris_wavelength_m(path) if fmt == "iris" else odim_wavelength_m(path)
             if wl:
                 dt.attrs["wavelength_m"] = wl
     out = {"/": dt.to_dataset()}
@@ -221,7 +252,7 @@ def open_volume(path, fmt: str = "auto", band: Band | str | None = None, sweeps=
                 for m in ("DBZH", "ZDR", "PHIDP", "RHOHV", "VRADH", "WRADH"):
                     if m in ds:
                         ds[m], _ = mask_nexrad_codes(ds[m])
-            if fmt == "odim":
+            if fmt in ("odim", "odim_files"):
                 ds.attrs["radarwow_snr_trust_db"] = 15.0  # see noise.signal_mask (FMI SQI is low in rain)
         out[name] = ds
     tree = xr.DataTree.from_dict(out)
