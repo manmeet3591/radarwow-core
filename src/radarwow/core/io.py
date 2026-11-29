@@ -1,8 +1,8 @@
 """Open any supported radar file as an ``xarray.DataTree`` with canonical moment names.
 
 Uses xradar for standard formats (NEXRAD Level II, ODIM HDF5, CfRadial 1/2, IRIS,
-Rainbow, GAMIC, UF, ...) and adds an adapter for IMD's IRIS-exported FSL netCDF
-(one sweep per file), which xradar does not read.
+Rainbow, GAMIC, UF, ...) and adds adapters for IMD's IRIS-exported FSL netCDF
+(one sweep per file) and ISRO's MOSDAC DWR "L2B" netCDF, which xradar does not read.
 """
 
 from __future__ import annotations
@@ -49,9 +49,11 @@ def detect_format(path: str) -> str:
     if head[:8] == b"\x89HDF\r\n\x1a\n":
         return "odim" if not p.endswith((".nc", ".cdf")) else "cfradial1"
     if head[:3] == b"CDF" or p.endswith((".nc", ".cdf")):
-        with xr.open_dataset(path) as ds:
+        with xr.open_dataset(path, decode_times=False) as ds:
             if "radialAzim" in ds and "gateSize" in ds:
                 return "imd_fsl"
+            if "PolType" in ds.variables and ds.attrs.get("institution") == "ISRO":
+                return "isro_dwr"
             if "sweep_start_ray_index" in ds.variables:
                 return "cfradial1"
         return "cfradial2"
@@ -93,6 +95,56 @@ def open_imd_fsl(paths) -> xr.DataTree:
         tree[f"sweep_{i}"] = ds
     dt = xr.DataTree.from_dict(tree)
     dt.attrs["wavelength_m"] = float(meta["waveLength"]) / 100.0  # file stores cm
+    return dt
+
+
+ISRO_WAVELENGTH_M = {"C": 0.0533, "S": 0.107}  # nominal: the files give the band in the title, not the frequency
+
+
+def open_isro_dwr(path) -> xr.DataTree:
+    """ISRO Doppler weather radar volume as distributed by MOSDAC (``*_L2B_STD.nc``, e.g. TERLS Thumba C band).
+
+    The files are CfRadial-like but break three conventions, so xradar cannot open them: the time units are a
+    literal placeholder ("seconds since yyyy-mm-ddThh:mm:ssZ"; the real start is in ``time_coverage_start``, written
+    without zero padding, e.g. "2026-11-27T6:0:28Z"), and ``sweep_start_ray_index`` / ``sweep_end_ray_index`` are all
+    zero. Sweeps are therefore taken from the ray elevations (each ray goes to the nearest ``fixed_angle``)."""
+    import re
+
+    import netCDF4
+    import pandas as pd
+
+    with netCDF4.Dataset(str(path)) as f:
+        f.set_auto_maskandscale(True)
+        chars = np.ma.filled(f["time_coverage_start"][:], b"")
+        start = b"".join(np.atleast_1d(chars)).decode(errors="ignore").strip("\x00 ")
+        y, mo, d, h, mi, s = map(int, re.findall(r"\d+", start)[:6])
+        t0 = pd.Timestamp(year=y, month=mo, day=d, hour=h, minute=mi, second=s)
+        secs = np.asarray(f["time"][:], dtype="float64")
+        az = np.asarray(f["azimuth"][:], dtype="float64")
+        el = np.asarray(f["elevation"][:], dtype="float64")
+        rng = np.asarray(f["range"][:], dtype="float64")
+        fixed = np.asarray(f["fixed_angle"][:], dtype="float64")
+        moments = {m: np.ma.filled(f[m][:].astype("float32"), np.nan) for m in ("DBZ", "VEL", "WIDTH", "ZDR", "PHIDP", "RHOHV")
+                   if m in f.variables}
+        lat, lon, alt = float(f["latitude"][:]), float(f["longitude"][:]), float(f["altitude"][:])
+        title = getattr(f, "title", "")
+    band = "S" if title.upper().startswith("S") else "C"
+    sweep_of_ray = np.argmin(np.abs(el[:, None] - fixed[None, :]), axis=1)
+    times = t0 + pd.to_timedelta(secs, unit="s")
+    tree = {"/": xr.Dataset({"latitude": lat, "longitude": lon, "altitude": alt},
+                            attrs={"source": "ISRO DWR netCDF (MOSDAC L2B)", "instrument_name": title or "ISRO DWR",
+                                   "time_coverage_start": str(t0)})}
+    for i, ang in enumerate(fixed):
+        k = np.flatnonzero(sweep_of_ray == i)
+        ds = xr.Dataset({m: (("azimuth", "range"), v[k]) for m, v in moments.items()},
+                        coords={"azimuth": ("azimuth", az[k]), "range": ("range", rng),
+                                "elevation": ("azimuth", el[k]), "time": ("azimuth", times.values[k])})
+        ds = ds.sortby("azimuth").assign_coords(latitude=lat, longitude=lon, altitude=alt)
+        ds["sweep_fixed_angle"] = float(ang)
+        ds["sweep_mode"] = "azimuth_surveillance"
+        tree[f"sweep_{i}"] = ds
+    dt = xr.DataTree.from_dict(tree)
+    dt.attrs["wavelength_m"] = ISRO_WAVELENGTH_M[band]
     return dt
 
 
@@ -143,6 +195,8 @@ def open_volume(path, fmt: str = "auto", band: Band | str | None = None, sweeps=
             fmt = detect_format(path)
     if fmt == "imd_fsl":
         dt = open_imd_fsl(path)
+    elif fmt == "isro_dwr":
+        dt = open_isro_dwr(path)
     elif fmt == "iris_files":
         dt = open_sweep_files(path, "iris")
     else:
