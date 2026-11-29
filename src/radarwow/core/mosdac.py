@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 
 import pandas as pd
 
@@ -145,18 +146,24 @@ def mosdac_download(dataset_id: str, start, end, out_dir: str, every_min: int | 
     try:
         for _, f in files.iterrows():
             local = os.path.join(out_dir, f.identifier)
-            for attempt in range(2):  # the token expires after some minutes: log in again once and retry the file
+            for attempt in range(5):  # the token expires after some minutes and the server drops connections: retry
                 if os.path.exists(local):
                     break
-                with requests.get(DOWNLOAD_URL, headers={"Authorization": f"Bearer {access}"}, params={"id": f.id}, stream=True, timeout=300) as r:
-                    if r.status_code == 401 and attempt == 0:
-                        access = login()
-                        continue
-                    if r.status_code != 200:
-                        raise RuntimeError(f"download of {f.identifier} failed ({r.status_code}): {r.text[:200]}")
-                    with open(local + ".part", "wb") as fh:
-                        for chunk in r.iter_content(1 << 20):
-                            fh.write(chunk)
+                try:
+                    with requests.get(DOWNLOAD_URL, headers={"Authorization": f"Bearer {access}"}, params={"id": f.id}, stream=True, timeout=300) as r:
+                        if r.status_code == 401:
+                            access = login()
+                            continue
+                        if r.status_code != 200:
+                            raise RuntimeError(f"download of {f.identifier} failed ({r.status_code}): {r.text[:200]}")
+                        with open(local + ".part", "wb") as fh:
+                            for chunk in r.iter_content(1 << 20):
+                                fh.write(chunk)
+                except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError):
+                    if attempt == 4:
+                        raise
+                    time.sleep(10 * (attempt + 1))
+                    continue
                 os.replace(local + ".part", local)
             paths.append(local)
     finally:
