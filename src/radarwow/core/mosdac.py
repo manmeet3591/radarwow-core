@@ -14,9 +14,11 @@ RCTLS_L2C_VOL      C band TERLS, gridded Z and velocity        2023-
 
 Searching is open (`mosdac_search`). Downloading needs a MOSDAC account (register at https://www.mosdac.gov.in);
 `mosdac_download` follows the steps of MOSDAC's own tool ``mdapi.py`` (token, download by record id, logout) and
-reads the credentials from the environment variables ``MOSDAC_USERNAME`` and ``MOSDAC_PASSWORD``, or, in an interactive
-terminal, asks for them (the password is not echoed). MOSDAC's data access policy: registered general users get limited datasets with 3 days latency,
-privileged users all data. Command line: ``python -m radarwow.core.mosdac search|download DATASET START END [DIR]``.
+looks for the credentials in the environment variables ``MOSDAC_USERNAME`` and ``MOSDAC_PASSWORD``, then in the system
+keychain (macOS Keychain via ``keyring``), and otherwise asks once in an interactive terminal (the password is not
+echoed) and, after a successful login, saves them to the keychain so later runs do not ask. ``mosdac_forget()`` removes
+them. MOSDAC's data access policy: registered general users get limited datasets with 3 days latency,
+privileged users all data. Command line: ``python -m radarwow.core.mosdac search|download DATASET START END [DIR]`` or ``... forget``.
 """
 
 from __future__ import annotations
@@ -56,21 +58,74 @@ def mosdac_search(dataset_id: str, start, end, bbox: str | None = None, page_siz
     return pd.DataFrame(rows, columns=["time", "identifier", "id"]).sort_values("time").reset_index(drop=True)
 
 
+KEYCHAIN_SERVICE = "mosdac.gov.in"
+
+
+def _keyring():
+    try:
+        import keyring
+
+        return keyring
+    except ImportError:
+        return None
+
+
+def _credentials():
+    """(username, password, typed_now): environment, then keychain, then one prompt in an interactive terminal."""
+    user, pwd = os.environ.get("MOSDAC_USERNAME"), os.environ.get("MOSDAC_PASSWORD")
+    kr = _keyring()
+    if kr is not None:
+        try:
+            user = user or kr.get_password(KEYCHAIN_SERVICE, "username")
+            pwd = pwd or (kr.get_password(KEYCHAIN_SERVICE, user) if user else None)
+        except Exception:  # noqa: BLE001 - no usable keychain
+            pass
+    if user and pwd:
+        return user, pwd, False
+    if not sys.stdin.isatty():
+        raise RuntimeError("no MOSDAC credentials: run once in a terminal (they are then kept in the keychain) or set "
+                           "MOSDAC_USERNAME and MOSDAC_PASSWORD")
+    import getpass
+
+    user = user or input("MOSDAC username: ").strip()
+    pwd = pwd or getpass.getpass("MOSDAC password (not shown; saved to the keychain after a successful login): ")
+    return user, pwd, True
+
+
+def _remember(user: str, pwd: str) -> None:
+    kr = _keyring()
+    if kr is None:
+        return
+    try:
+        kr.set_password(KEYCHAIN_SERVICE, "username", user)
+        kr.set_password(KEYCHAIN_SERVICE, user, pwd)
+        print("MOSDAC login saved to the keychain; later downloads will not ask.", file=sys.stderr)
+    except Exception:  # noqa: BLE001 - saving is a convenience
+        pass
+
+
+def mosdac_forget() -> None:
+    """Remove the MOSDAC login from the keychain (e.g. after changing the password)."""
+    kr = _keyring()
+    if kr is None:
+        return
+    user = kr.get_password(KEYCHAIN_SERVICE, "username")
+    for name in [user, "username"]:
+        try:
+            if name:
+                kr.delete_password(KEYCHAIN_SERVICE, name)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def mosdac_download(dataset_id: str, start, end, out_dir: str, every_min: int | None = None) -> list:
     """Download the files of ``dataset_id`` in [start, end) to ``out_dir`` (skipping files already there).
 
-    Needs MOSDAC_USERNAME and MOSDAC_PASSWORD in the environment. ``every_min`` keeps at most one file per that many
+    Needs a MOSDAC login (environment, keychain, or asked once; see the module notes). ``every_min`` keeps at most one file per that many
     minutes (e.g. 10). Returns the local paths, sorted by time."""
     import requests
 
-    user, pwd = os.environ.get("MOSDAC_USERNAME"), os.environ.get("MOSDAC_PASSWORD")
-    if (not user or not pwd) and sys.stdin.isatty():  # typed by the user in their own terminal; password not echoed
-        import getpass
-
-        user = user or input("MOSDAC username: ").strip()
-        pwd = pwd or getpass.getpass("MOSDAC password (not shown): ")
-    if not user or not pwd:
-        raise RuntimeError("set MOSDAC_USERNAME and MOSDAC_PASSWORD in your shell (MOSDAC account) before downloading")
+    user, pwd, prompted = _credentials()
     start, end = pd.Timestamp(start), pd.Timestamp(end)
     files = mosdac_search(dataset_id, start, end)
     files = files[(files.time >= start) & (files.time < end)]
@@ -81,6 +136,8 @@ def mosdac_download(dataset_id: str, start, end, out_dir: str, every_min: int | 
     if tok.status_code != 200:
         raise RuntimeError(f"MOSDAC login failed ({tok.status_code}): {tok.text[:200]}")
     access = tok.json().get("access_token")
+    if prompted:
+        _remember(user, pwd)
     paths = []
     try:
         for _, f in files.iterrows():
@@ -105,6 +162,10 @@ def mosdac_download(dataset_id: str, start, end, out_dir: str, every_min: int | 
 if __name__ == "__main__":
     import sys
 
+    if sys.argv[1:2] == ["forget"]:
+        mosdac_forget()
+        print("MOSDAC login removed from the keychain")
+        sys.exit()
     cmd, ds, s, e = sys.argv[1:5]
     if cmd == "search":
         f = mosdac_search(ds, s, e)

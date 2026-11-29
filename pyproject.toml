@@ -9,7 +9,7 @@ description = "radar-wow core: common data model (xradar DataTree), S/C/X band c
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.10"
-dependencies = ["xradar>=0.12", "xarray>=2024.10", "numpy", "scipy", "matplotlib", "open-radar-data", "boto3", "netCDF4", "h5netcdf"]
+dependencies = ["xradar>=0.12", "xarray>=2024.10", "numpy", "scipy", "matplotlib", "open-radar-data", "boto3", "netCDF4", "h5netcdf", "keyring"]
 
 [project.optional-dependencies]
 dev = ["pytest", "jupytext", "nbclient", "ipykernel"]
