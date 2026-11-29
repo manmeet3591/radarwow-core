@@ -5,10 +5,17 @@ from .bands import Band, BandConfig, band_from_frequency, load_band
 from .data import SAMPLES, fmi_aws_files, ideam_aws_files, load_sample, nexrad_aws, nexrad_aws_files
 from .diagnose import diagnose
 from .io import open_volume, sweep_names
-from .mosdac import mosdac_download, mosdac_search
 from .moments import CANONICAL, standardize
 
 __version__ = "0.1.0"
 __all__ = ["Algorithm", "Band", "BandConfig", "CANONICAL", "MissingMomentError", "Reference", "SAMPLES",
            "band_from_frequency", "diagnose", "fmi_aws_files", "ideam_aws_files", "list_algorithms", "load_band", "load_sample", "nexrad_aws", "nexrad_aws_files",
-           "mosdac_download", "mosdac_search", "open_volume", "register", "standardize", "sweep_names"]
+           "open_volume", "register", "standardize", "sweep_names"]
+
+
+def __getattr__(name):  # lazy, so `python -m radarwow.core.mosdac` runs without a double-import warning
+    if name in ("mosdac_download", "mosdac_search", "mosdac_forget"):
+        from . import mosdac
+
+        return getattr(mosdac, name)
+    raise AttributeError(name)
