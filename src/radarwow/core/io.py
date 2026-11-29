@@ -216,6 +216,18 @@ def open_sweep_files(paths, fmt: str = "iris") -> xr.DataTree:
     return tree
 
 
+def mask_odim_undetect(ds: xr.Dataset) -> xr.Dataset:
+    """ODIM "undetect" (measured, no echo) as NaN. xradar decodes it as the variable's offset (e.g. -32, -31.5 or
+    -64 dBZ depending on the country), which looks like weak echo to speckle and texture filters and to composites."""
+    for v in list(ds.data_vars):
+        a, enc = ds[v].attrs, ds[v].encoding
+        if "_Undetect" in a:
+            scale = float(enc.get("scale_factor", 1.0))
+            und = float(a["_Undetect"]) * scale + float(enc.get("add_offset", 0.0))
+            ds[v] = ds[v].where(~np.isclose(ds[v], und, atol=max(abs(scale) / 2, 1e-6)))
+    return ds
+
+
 def open_volume(path, fmt: str = "auto", band: Band | str | None = None, sweeps=None) -> xr.DataTree:
     """Open a volume, standardize moment names on every sweep, and record the band.
 
@@ -253,6 +265,8 @@ def open_volume(path, fmt: str = "auto", band: Band | str | None = None, sweeps=
     for name, node in dt.children.items():
         ds = node.to_dataset()
         if name.startswith("sweep"):
+            if fmt in ("odim", "odim_files"):
+                ds = mask_odim_undetect(ds)
             ds, mappings[name] = standardize(ds)
             if fmt == "nexrad":
                 for m in ("DBZH", "ZDR", "PHIDP", "RHOHV", "VRADH", "WRADH"):
