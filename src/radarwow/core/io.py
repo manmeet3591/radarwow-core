@@ -107,7 +107,11 @@ def open_isro_dwr(path) -> xr.DataTree:
     The files are CfRadial-like but break three conventions, so xradar cannot open them: the time units are a
     literal placeholder ("seconds since yyyy-mm-ddThh:mm:ssZ"; the real start is in ``time_coverage_start``, written
     without zero padding, e.g. "2026-11-27T6:0:28Z"), and ``sweep_start_ray_index`` / ``sweep_end_ray_index`` are all
-    zero. Sweeps are therefore taken from the ray elevations (each ray goes to the nearest ``fixed_angle``)."""
+    zero. Sweeps are therefore taken from the ray elevations (each ray goes to the nearest ``fixed_angle``).
+
+    ZDR: raw value 216 (6.8 dB) is a flag and is set missing. In TERLS files of October 2026 ZDR in light rain is
+    near -3 dB (an offset of about -3.2 dB) and is clipped at the encoding floor of -4 dB, so it is not usable for
+    quantitative work without recalibration."""
     import re
 
     import netCDF4
@@ -128,6 +132,8 @@ def open_isro_dwr(path) -> xr.DataTree:
                    if m in f.variables}
         lat, lon, alt = float(f["latitude"][:]), float(f["longitude"][:]), float(f["altitude"][:])
         title = getattr(f, "title", "")
+    if "ZDR" in moments:  # raw 216 (6.8 dB) is a flag, not a measurement: a third of the gates in weak and heavy echo
+        moments["ZDR"][np.isclose(moments["ZDR"], 6.8, atol=1e-3)] = np.nan
     band = "S" if title.upper().startswith("S") else "C"
     sweep_of_ray = np.argmin(np.abs(el[:, None] - fixed[None, :]), axis=1)
     times = t0 + pd.to_timedelta(secs, unit="s")
