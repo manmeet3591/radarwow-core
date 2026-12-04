@@ -255,7 +255,7 @@ def open_volume(path, fmt: str = "auto", band: Band | str | None = None, sweeps=
         except (IndexError, KeyError, ValueError) as err:
             if sweeps is not None:
                 raise
-            dt = _open_sweepwise(OPENERS[fmt], path, err)
+            dt = _open_sweepwise(OPENERS[fmt], path, err, rescue=_pyart_nexrad_sweep if fmt == "nexrad" else None)
         if fmt in ("iris", "odim") and "wavelength_m" not in dt.attrs:
             wl = iris_wavelength_m(path) if fmt == "iris" else odim_wavelength_m(path)
             if wl:
@@ -282,23 +282,64 @@ def open_volume(path, fmt: str = "auto", band: Band | str | None = None, sweeps=
     return tree
 
 
-def _open_sweepwise(opener, path, err, max_sweeps: int = 40, stop_after: int = 3):
+def _pyart_nexrad_sweep(path, i, _cache={}):
+    """Sweep ``i`` of a NEXRAD Level II file read with Py-ART, in xradar's layout. Used when xradar cannot decode a
+    sweep (e.g. KTLX 2022-05-05 08:05:16, whose 0.5 deg surveillance sweep has 718 azimuths for 720 rays)."""
+    import pyart
+
+    if _cache.get("path") != path:
+        _cache.update(path=path, radar=pyart.io.read_nexrad_archive(path))
+    r = _cache["radar"]
+    if i >= r.nsweeps:
+        raise IndexError(i)
+    s = r.get_slice(i)
+    names = {"reflectivity": "DBZH", "differential_reflectivity": "ZDR", "differential_phase": "PHIDP",
+             "cross_correlation_ratio": "RHOHV", "velocity": "VRADH", "spectrum_width": "WRADH"}
+    data = {}
+    for f, m in names.items():
+        if f in r.fields:
+            a = r.fields[f]["data"][s]
+            if np.ma.count(a):
+                data[m] = (("azimuth", "range"), np.ma.filled(a.astype("float32"), np.nan))
+    times = np.array([np.datetime64(x.isoformat()[:26]) for x in pyart.util.datetimes_from_radar(r)[s]], dtype="datetime64[ns]")
+    ds = xr.Dataset(data, coords={"azimuth": ("azimuth", r.azimuth["data"][s].astype("float64")),
+                                  "range": ("range", r.range["data"].astype("float64")),
+                                  "elevation": ("azimuth", r.elevation["data"][s].astype("float64")),
+                                  "time": ("azimuth", times)})
+    ds["sweep_fixed_angle"] = float(r.fixed_angle["data"][i])
+    ds["sweep_mode"] = "azimuth_surveillance"
+    ds = ds.assign_coords(latitude=float(r.latitude["data"][0]), longitude=float(r.longitude["data"][0]),
+                          altitude=float(r.altitude["data"][0]))
+    return xr.DataTree.from_dict({"/": xr.Dataset({"latitude": float(r.latitude["data"][0]), "longitude": float(r.longitude["data"][0]),
+                                                   "altitude": float(r.altitude["data"][0])}), f"sweep_{i}": ds})
+
+
+def _open_sweepwise(opener, path, err, max_sweeps: int = 40, stop_after: int = 3, rescue=None):
     """Open sweep by sweep when the whole file fails (truncated or partly corrupt archives).
 
-    Damaged sweeps are skipped and listed in the root attribute ``radarwow_bad_sweeps``; reading stops
-    after ``stop_after`` consecutive failures past the last good sweep (the end of a truncated file).
+    A sweep the decoder cannot read is passed to ``rescue(path, i)`` if given (another reader, e.g. Py-ART for
+    NEXRAD) and listed in ``radarwow_rescued_sweeps``; otherwise it is skipped and listed in ``radarwow_bad_sweeps``.
+    Reading stops after ``stop_after`` consecutive failures past the last good sweep (the end of a truncated file).
     """
-    good, bad, misses = {}, [], 0
+    good, bad, rescued, misses = {}, [], [], 0
     root = None
     for i in range(max_sweeps):
         try:
             part = opener(path, sweep=[i])
         except Exception:  # noqa: BLE001 - any decoder error marks this sweep as damaged
-            bad.append(i)
-            misses += 1
-            if good and misses >= stop_after:
-                break
-            continue
+            part = None
+            if rescue is not None:
+                try:
+                    part = rescue(path, i)
+                    rescued.append(i)
+                except Exception:  # noqa: BLE001
+                    part = None
+            if part is None:
+                bad.append(i)
+                misses += 1
+                if good and misses >= stop_after:
+                    break
+                continue
         misses = 0
         root = root if root is not None else part.to_dataset()
         for name, node in part.children.items():
@@ -309,6 +350,7 @@ def _open_sweepwise(opener, path, err, max_sweeps: int = 40, stop_after: int = 3
     last = max(int(n.split("_")[1]) for n in good)
     tree = xr.DataTree.from_dict({"/": root, **good})
     tree.attrs["radarwow_bad_sweeps"] = [i for i in bad if i < last]
+    tree.attrs["radarwow_rescued_sweeps"] = rescued
     tree.attrs["radarwow_last_sweep"] = last
     return tree
 
