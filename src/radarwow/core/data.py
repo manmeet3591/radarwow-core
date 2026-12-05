@@ -283,3 +283,30 @@ def opera_files(site: str, start, end, root: str | None = None, cycle_min: int =
             return (not dbzh, min(dbzh) if dbzh else 99)
         out.append((c, sorted(p for _, _, p in min(tasks.values(), key=score))))
     return out
+
+
+def dwd_files(site: str, start, end, root: str | None = None, cycle_min: int = 5) -> list:
+    """Volumes of DWD radar ``site`` (e.g. "ess", "fld") from sweep files harvested from opendata.dwd.de into
+    ``root`` (default ~/.cache/radarwow/dwd; see radarwow-verify/scripts/dwd_fetch.py, DWD keeps ~2 days).
+
+    DWD writes one file per moment and elevation (``ras07-vol5minng01_sweeph5onem_<moment>_<nn>-<YYYYmmddHHMMSSss>-
+    <site>-<id>-hd5``), each elevation with its own time; files are grouped into ``cycle_min`` cycles. Returns
+    sorted (cycle start, [paths]) pairs for `open_volume`, which merges the moments of each elevation."""
+    import glob
+    import os
+    import re
+
+    import pandas as pd
+
+    root = root or os.path.expanduser("~/.cache/radarwow/dwd")
+    start, end = pd.Timestamp(start), pd.Timestamp(end)
+    cycles: dict = {}
+    pat = re.compile(r"_(\d{2})-(\d{14})\d*-" + re.escape(site) + r"-")
+    for p in glob.glob(os.path.join(root, "sites", site, "*", "*hd5")):
+        m = pat.search(os.path.basename(p))
+        if not m:
+            continue
+        c = pd.to_datetime(m.group(2), format="%Y%m%d%H%M%S").floor(f"{cycle_min}min")
+        if start <= c < end:
+            cycles.setdefault(c, []).append(p)
+    return [(c, sorted(ps)) for c, ps in sorted(cycles.items())]
