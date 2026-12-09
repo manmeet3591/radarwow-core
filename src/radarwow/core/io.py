@@ -184,6 +184,9 @@ def iris_wavelength_m(path) -> float | None:
         return None
 
 
+SWEEP_META = {"sweep_mode", "sweep_number", "prt_mode", "follow_mode", "sweep_fixed_angle", "nyquist_velocity"}
+
+
 def open_sweep_files(paths, fmt: str = "iris") -> xr.DataTree:
     """One volume from several files holding one or more sweeps each: IRIS tasks written one sweep per file (IDEAM,
     IMD) and ODIM files split by moment and/or elevation (OPERA: Belgium one file per moment, Germany and France one
@@ -201,7 +204,7 @@ def open_sweep_files(paths, fmt: str = "iris") -> xr.DataTree:
             el = float(ds["sweep_fixed_angle"]) if "sweep_fixed_angle" in ds else float(np.nanmedian(ds["elevation"].values))
             for s in sweeps:
                 same = abs(s[0] - el) < 0.05 and s[2].sizes == ds.sizes and np.allclose(s[2]["range"], ds["range"])
-                moments = {v for v in ds.data_vars if v.isupper()}  # moments are upper case, metadata lower case
+                moments = {v for v in ds.data_vars if v not in SWEEP_META}  # DWD uses mixed case (KDPCorr)
                 if same and not moments & set(s[2].data_vars):
                     new = sorted(moments)
                     s[2].update(ds[new].assign_coords(azimuth=s[2]["azimuth"]))

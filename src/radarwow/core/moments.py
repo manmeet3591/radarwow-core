@@ -30,10 +30,10 @@ CANONICAL = {
 ALIASES = {
     "DBZH": ["DBZH", "reflectivity", "DBZ", "reflectivity_horizontal", "Z", "dBZ", "DBZHC"],
     "DBTH": ["DBTH", "TH", "T", "total_power", "unfiltered_reflectivity"],
-    "ZDR": ["ZDR", "differential_reflectivity", "diff_reflectivity"],
+    "ZDR": ["ZDR", "differential_reflectivity", "diff_reflectivity", "AttCorrZDRCorr"],
     "PHIDP": ["PHIDP", "UPHIDP", "differential_phase", "diff_phase", "dp_phase_shift"],
-    "RHOHV": ["RHOHV", "cross_correlation_ratio", "copol_correlation_coeff", "copol_coeff", "RHO"],
-    "KDP": ["KDP", "specific_differential_phase"],
+    "RHOHV": ["RHOHV", "URHOHV", "cross_correlation_ratio", "copol_correlation_coeff", "copol_coeff", "RHO"],
+    "KDP": ["KDP", "specific_differential_phase", "KDPCorr"],
     "VRADH": ["VRADH", "velocity", "VEL", "V", "mean_doppler_velocity"],
     "WRADH": ["WRADH", "spectrum_width", "WIDTH", "W"],
     "SNRH": ["SNRH", "signal_to_noise_ratio", "SNR", "SNRHC"],
